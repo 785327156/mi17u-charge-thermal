@@ -1,0 +1,17 @@
+# 运行态 / 真机状态（不入库）
+mode
+auto_stock
+manual
+state
+daemon.pid
+disable
+remove
+*.log
+
+# 备份与本地产物（不入库）
+.backup/
+*.zip
+
+# Python 缓存
+__pycache__/
+*.pyc

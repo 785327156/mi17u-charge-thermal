@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" type="image/png" href="icon.png">
+<title>充电温控 PID</title>
+<style>
+  :root {
+    --bg:#f2f3f7; --card:#ffffff; --text:#1a1d24; --muted:#8a8f9c;
+    --accent:#ff7a18; --accent2:#22c55e; --danger:#ef4444;
+    --border:#e5e7ee; --shadow:0 2px 10px rgba(0,0,0,.05);
+    --gauge:#ffe8d1;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg:#0e1013; --card:#171a20; --text:#eceef3; --muted:#7d8391;
+      --accent:#ff8c33; --accent2:#2dd36f; --danger:#ff5c5c;
+      --border:#262a33; --shadow:0 2px 10px rgba(0,0,0,.35);
+      --gauge:#2a1f12;
+    }
+  }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body {
+    font-family:system-ui,-apple-system,"PingFang SC",sans-serif;
+    background:var(--bg); color:var(--text); padding:16px 16px 24px;
+    padding-top:calc(16px + env(safe-area-inset-top));
+    min-height:100vh;
+  }
+  .head { display:flex; align-items:center; justify-content:space-between; margin-bottom:14px; }
+  .head h1 { font-size:17px; font-weight:700; }
+  .badge { font-size:12px; font-weight:600; padding:5px 12px; border-radius:99px; }
+  .badge.force { background:rgba(255,122,24,.15); color:var(--accent); }
+  .badge.stock { background:rgba(34,197,94,.15); color:var(--accent2); }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:14px; margin-bottom:12px; box-shadow:var(--shadow); }
+
+  /* 主温度大卡片 */
+  .temp-main { text-align:center; padding:18px 14px; }
+  .temp-main .label { font-size:12px; color:var(--muted); margin-bottom:6px; }
+  .temp-main .value { font-size:52px; font-weight:800; line-height:1.1; font-variant-numeric:tabular-nums; }
+  .temp-main .value .unit { font-size:18px; font-weight:600; color:var(--muted); margin-left:2px; }
+  .temp-main .sub { font-size:12px; color:var(--muted); margin-top:6px; }
+  .bar { height:8px; border-radius:99px; background:var(--gauge); margin:12px 4px 0; overflow:hidden; position:relative; }
+  .bar > i { display:block; height:100%; border-radius:99px; transition:width .6s ease; }
+  .bar .mark { position:absolute; top:-3px; width:2px; height:14px; border-radius:2px; }
+  .bar .mark.sp { background:var(--accent); }
+  .bar .mark.hard { background:var(--danger); }
+
+  /* 指标网格 */
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .metric { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:12px; }
+  .metric .k { font-size:11px; color:var(--muted); margin-bottom:4px; }
+  .metric .v { font-size:20px; font-weight:700; font-variant-numeric:tabular-nums; }
+  .metric .v small { font-size:11px; font-weight:500; color:var(--muted); }
+  .metric.power .v { color:var(--accent); }
+  .metric.warn .v { color:var(--danger); }
+
+  /* PID 信息 */
+  .pid-row { display:flex; justify-content:space-between; font-size:12px; padding:5px 0; }
+  .pid-row span:first-child { color:var(--muted); }
+  .pid-row b { font-variant-numeric:tabular-nums; }
+
+  /* 按钮 */
+  .btns { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .btn { border:none; border-radius:14px; padding:14px; font-size:14px; font-weight:700; color:#fff; }
+  .btn.force { background:linear-gradient(135deg,#ff8c33,#ff6a00); }
+  .btn.stock { background:linear-gradient(135deg,#34d399,#16a34a); }
+  .btn:active { transform:scale(.97); opacity:.9; }
+  .btn.off { opacity:.45; }
+
+  /* 温度曲线 */
+
+  .foot { font-size:11px; color:var(--muted); text-align:center; margin-top:10px; }
+</style>
+</head>
+<body>
+<div class="head">
+  <h1>⚡ 充电温控 PID</h1>
+  <span class="badge force" id="badge">强制快充</span>
+</div>
+
+<div class="card temp-main">
+  <div class="label">电池温度</div>
+  <div class="value" id="bt">--<span class="unit">°C</span></div>
+  <div class="sub" id="bsub">读取中…</div>
+  <div class="bar">
+    <i id="barfill" style="width:0%;background:var(--accent2);"></i>
+    <div class="mark sp" style="left:82%;"></div>
+    <div class="mark hard" style="left:92%;"></div>
+  </div>
+</div>
+
+<div class="grid">
+  <div class="metric" id="m-cpu"><div class="k">CPU 温度</div><div class="v" id="cpu">--<small> °C</small></div></div>
+  <div class="metric power"><div class="k" id="k-pw">功率</div><div class="v" id="pw">--<small> W</small></div></div>
+  <div class="metric"><div class="k">电池电压</div><div class="v" id="v">--<small> V</small></div></div>
+  <div class="metric"><div class="k" id="k-cur">电流</div><div class="v" id="i">--<small> A</small></div></div>
+</div>
+
+<div class="card">
+  <div class="pid-row"><span>充电状态</span><b id="st">-</b></div>
+  <div class="pid-row"><span>快充类型</span><b id="ct">-</b></div>
+  <div class="pid-row"><span>温控档位 (0~16)</span><b id="ctrl">-</b></div>
+  <div class="pid-row"><span>系统温控</span><b id="rm">-</b></div>
+  <div class="pid-row"><span>PID 设定点</span><b id="sp">49.0 °C</b></div>
+  <div class="pid-row"><span>生效模式</span><b id="meff">-</b></div>
+  <div class="pid-row"><span>自动恢复标记</span><b id="auto">-</b></div>
+  <div class="pid-row"><span>传感器</span><b id="sensor">-</b></div>
+  <div class="pid-row"><span>写入/回读</span><b id="werr">-</b></div>
+</div>
+
+<div class="btns">
+  <button class="btn force" id="btn-force">🚀 强制快充</button>
+  <button class="btn stock" id="btn-stock">🌿 恢复温控</button>
+</div>
+
+<div class="foot">采样周期 2s · 51°C 自动切回系统温控 · 降至 44°C 自动恢复快充</div>
+
+<script>
+var MODDIR = '/data/adb/modules/mi17u_charge_thermal';
+var STATE = MODDIR + '/state';
+var MODE = MODDIR + '/mode';
+
+function execCmd(cmd) {
+  return new Promise(function (resolve, reject) {
+    if (typeof window.ksu === 'undefined' || !window.ksu.exec) { reject(new Error('ksu API 不可用')); return; }
+    var cb = 'cb_' + Date.now() + '_' + Math.random().toString(36).slice(2);
+    window[cb] = function (errno, stdout, stderr) {
+      delete window[cb];
+      resolve({ errno: errno, stdout: stdout, stderr: stderr });
+    };
+    try { window.ksu.exec(cmd, JSON.stringify({}), cb); }
+    catch (e) { delete window[cb]; reject(e); }
+  });
+}
+
+function fmtTemp(c) { return (c / 1000).toFixed(1); }
+function fmtV(uv) { return (uv / 1000000).toFixed(3); }
+function fmtA(ua) { return Math.abs(ua / 1000000).toFixed(2); }
+function fmtW(uw) { return Math.abs(uw / 1000000).toFixed(1); }
+
+var state = {};
+
+
+
+async function refresh() {
+  try {
+    var r = await execCmd('cat ' + STATE);
+    state = {};
+    (r.stdout || '').split('\n').forEach(function (line) {
+      var eq = line.indexOf('=');
+      if (eq > 0) state[line.slice(0, eq)] = line.slice(eq + 1).trim();
+    });
+    // 传感器异常：温度位留空，不显示虚假 0.0°C
+    var sensorErr = state.sensor === 'error';
+    var sensorMsg = sensorErr
+      ? ('传感器异常' + (state.sensor_err ? '(' + state.sensor_err + ')' : '') + (state.sensor_raw ? ' 原始=' + state.sensor_raw : ''))
+      : '';
+    // 温度（state 单位 0.001°C，换算不变）
+    var bt = parseFloat(state.batt_temp) || 0;
+    var cpu = parseFloat(state.cpu_temp) || 0;
+    var isCharging = state.status === 'Charging' || state.status === 'Full';
+    var btC = bt / 1000;
+    document.getElementById('bt').innerHTML = (sensorErr || !bt) ? '--<span class="unit">°C</span>' : (fmtTemp(bt) + '<span class="unit">°C</span>');
+    document.getElementById('cpu').innerHTML = cpu ? fmtTemp(cpu) + '<small> °C</small>' : '--<small> °C</small>';
+    document.getElementById('v').innerHTML = (parseFloat(state.voltage_uv) > 0 ? fmtV(parseFloat(state.voltage_uv)) : '--') + '<small> V</small>';
+    var curA = parseFloat(state.current_ua);
+    document.getElementById('i').innerHTML = (curA ? fmtA(curA) : '--') + '<small> A</small>';
+    document.getElementById('pw').innerHTML = (parseFloat(state.power_uw) > 0 ? fmtW(parseFloat(state.power_uw)) : '--') + '<small> W</small>';
+    // 状态行 + 动态标签（区分充/放电）
+    var chargingMode = (state.status === 'Charging' || state.status === 'Full');
+    document.getElementById('k-pw').textContent = chargingMode ? '充电功率' : '放电功率';
+    document.getElementById('k-cur').textContent = chargingMode ? '充电电流' : '放电电流';
+    var stTxt = state.status === 'Charging' ? '🔌 充电中'
+              : (state.status === 'Full' ? '✅ 已充满'
+              : (state.status === 'Discharging' ? '🔋 放电中' : (state.status || '-')));
+    document.getElementById('st').textContent = stTxt;
+    // N/A 显示未知，不当作快充成功依据
+    document.getElementById('ct').textContent = (!state.charge_type || state.charge_type === 'N/A') ? '未知' : state.charge_type;
+    // 档位与系统温控：以实读值为准；写入失败另给提示
+    var ctrlShow = (state.ctrl === '' || typeof state.ctrl === 'undefined') ? '读取失败' : (state.ctrl + ' / 16');
+    if (state.ctrl_req !== undefined && state.ctrl_req !== state.ctrl) {
+      ctrlShow += '（请求 ' + state.ctrl_req + '）';
+    }
+    document.getElementById('ctrl').textContent = ctrlShow;
+    var rmShow = state.remove === '1' ? '已移除（满功率）' : (state.remove === '0' ? '系统接管' : '读取失败');
+    if (state.remove_req !== undefined && state.remove_req !== state.remove) {
+      rmShow += '（请求 ' + state.remove_req + '）';
+    }
+    document.getElementById('rm').textContent = rmShow;
+    // 生效模式 / 自动标记 / 传感器 / 写入回读
+    document.getElementById('meff').textContent = state.mode_eff || state.mode || '-';
+    document.getElementById('auto').textContent = state.auto === '1' ? '待降温自动恢复' : '无';
+    document.getElementById('sensor').textContent = sensorErr ? sensorMsg : ('正常' + (state.temp_scale ? ' ×' + state.temp_scale : ''));
+    var wShow = (state.readback === 'ok') ? '正常' : (state.readback || '-');
+    if (state.write_err) wShow += ' · ' + state.write_err;
+    document.getElementById('werr').textContent = wShow;
+    // 模式徽章 + 按钮态（以生效模式为准）
+    var force = (state.mode_eff || state.mode) === 'force';
+    document.getElementById('badge').textContent = sensorErr ? '传感器异常' : (force ? '强制快充' : '恢复温控');
+    document.getElementById('badge').className = 'badge ' + (force && !sensorErr ? 'force' : 'stock');
+    document.getElementById('btn-force').className = 'btn force' + (force && !sensorErr ? ' off' : '');
+    document.getElementById('btn-stock').className = 'btn stock' + (force && !sensorErr ? '' : ' off');
+    // 温度条（30~53°C 映射 0~100%）；异常时清空
+    var bar = document.getElementById('barfill');
+    if (sensorErr || !bt) {
+      bar.style.width = '0%';
+      bar.style.background = 'var(--muted)';
+    } else {
+      var pct = Math.max(0, Math.min(100, (btC - 30) / (53 - 30) * 100));
+      bar.style.width = pct + '%';
+      bar.style.background = btC >= 49 ? 'var(--danger)' : (btC >= 46 ? 'var(--accent)' : 'var(--accent2)');
+    }
+    document.getElementById('bsub').textContent = sensorErr
+      ? sensorMsg
+      : ((isCharging ? '🔌 充电中' : '未充电') + ' · ' + (force ? 'PID 目标 49°C' : '系统温控'));
+  } catch (e) {
+    document.getElementById('bsub').textContent = '状态读取失败: ' + e.message;
+  }
+}
+
+function toast(msg) {
+  try { if (window.ksu && window.ksu.toast) window.ksu.toast(msg); } catch (e) {}
+}
+
+// 命令：先写一次性 manual 标记，再写 mode；守护据此区分手动与自动
+document.getElementById('btn-force').addEventListener('click', async function () {
+  try {
+    var r = await execCmd('touch ' + MODDIR + '/manual; echo force > ' + MODE);
+    if (r && r.errno === 0) {
+      toast('已切换：强制快充');
+      await refresh();
+    } else {
+      toast('切换失败（errno=' + (r ? r.errno : '?') + '）');
+    }
+  } catch (e) { toast('切换失败：' + e.message); }
+});
+document.getElementById('btn-stock').addEventListener('click', async function () {
+  try {
+    var r = await execCmd('touch ' + MODDIR + '/manual; echo stock > ' + MODE);
+    if (r && r.errno === 0) {
+      toast('已切换：恢复系统温控');
+      await refresh();
+    } else {
+      toast('切换失败（errno=' + (r ? r.errno : '?') + '）');
+    }
+  } catch (e) { toast('切换失败：' + e.message); }
+});
+
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>

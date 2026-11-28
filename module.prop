@@ -1,0 +1,7 @@
+id=mi17u_charge_thermal
+name=充电温控 PID (小米17U)
+version=v1.1.0
+versionCode=110
+author=DSH
+web=true
+description=系统电池温度源(battery/temp)自动判定量纲，PID 平滑调控功率与温度关系；传感器异常/写入失败落保守态，force/stock 手动自动隔离；51°C 硬保护、降至 44°C 自动恢复。WebUI 实时显示温度/电压/电流/功率/实读档位与异常。
